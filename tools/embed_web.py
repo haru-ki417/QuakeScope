@@ -2,7 +2,7 @@
     python3 tools/embed_web.py          # 作る
     python3 tools/embed_web.py --check  # 最新かどうかだけ確かめる（CI）
 """
-import gzip, hashlib, pathlib, sys
+import gzip, hashlib, pathlib, re, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / 'firmware' / 'web' / 'index.html'
@@ -19,9 +19,21 @@ def build():
             'constexpr size_t kWebPageLen = %d;\nconst uint8_t kWebPage[] PROGMEM = {\n    %s\n};\n\n}  // namespace app\n'
             % (digest, len(raw), len(gz), len(gz), ',\n    '.join(rows)))
 
+def embedded():
+    """いまのヘッダーに埋め込まれている gzip を元に戻した中身（読めなければ None）"""
+    if not DST.exists():
+        return None
+    body = DST.read_text().split('PROGMEM = {', 1)[-1].split('};', 1)[0]
+    try:
+        return gzip.decompress(bytes(int(x, 16) for x in re.findall(r'0x([0-9a-f]{2})', body)))
+    except (OSError, EOFError, ValueError):
+        return None
+
 text = build()
 if '--check' in sys.argv:
-    ok = DST.exists() and DST.read_text() == text
+    # gzip の圧縮結果は zlib の種類や版で 1 バイト単位では変わることがあるので、
+    # 圧縮後のバイトではなく「元に戻した中身が index.html と同じか」で確かめる
+    ok = embedded() == SRC.read_bytes()
     print('web_page.h は最新です' if ok else 'web_page.h が古いです（tools/embed_web.py を実行してください）')
     sys.exit(0 if ok else 1)
 DST.write_text(text)

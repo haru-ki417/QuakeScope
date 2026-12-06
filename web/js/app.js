@@ -75,8 +75,23 @@ class SimSource {
   stop() { this.done = true; }
 }
 
+// 測っている間は画面を消さない（画面が消えるとセンサーの値が止まるため）。対応していないブラウザーでは何もしない
+const wake = {
+  lock: null, want: false,
+  async on() {
+    this.want = true;
+    if (!('wakeLock' in navigator) || this.lock || document.visibilityState !== 'visible') return !!this.lock;
+    try { this.lock = await navigator.wakeLock.request('screen'); this.lock.addEventListener('release', () => { this.lock = null; }); }
+    catch (e) { this.lock = null; }
+    return !!this.lock;
+  },
+  off() { this.want = false; if (this.lock) this.lock.release().catch(() => {}); this.lock = null; },
+};
+// 別のアプリから戻ってきたら、測っている途中ならもう一度お願いする（離れると自動で解除されるため）
+document.addEventListener('visibilitychange', () => { if (wake.want && document.visibilityState === 'visible') wake.on(); });
+
 class PhoneSource {
-  constructor() { this.last = null; this.n = 0; this.t0 = performance.now(); this.next = null; this.handler = (e) => this.onMotion(e); }
+  constructor() { this.last = null; this.n = 0; this.t0 = performance.now(); this.next = null; this.handler = (e) => this.onMotion(e); this.awake = false; }
   async start() {
     if (typeof DeviceMotionEvent === 'undefined') throw new Error('この端末には加速度センサーがありません（スマホで開いてください）');
     if (typeof DeviceMotionEvent.requestPermission === 'function') {
@@ -84,6 +99,7 @@ class PhoneSource {
       if (r !== 'granted') throw new Error('センサーの使用が許可されませんでした');
     }
     window.addEventListener('devicemotion', this.handler);
+    wake.on().then((ok) => { this.awake = ok; });
     setTimeout(() => { if (this.n === 0) $('phonehint').textContent = 'センサーの値が届きません。スマホで開いているか確かめてください。'; }, 2500);
   }
   onMotion(e) {
@@ -109,10 +125,11 @@ class PhoneSource {
     if (secs > 1) {
       const st = E.status();
       const floor = st.noiseI > -5 ? `・雑音は震度 ${st.noiseI.toFixed(1)} 相当（これより 0.6 以上大きい揺れを検知）` : '';
-      $('phonehint').textContent = `毎秒 ${Math.round(this.n / secs)} 回（100 Hz に直して判定）${floor}`;
+      const screen = this.awake ? '・測っている間は画面を消しません' : '';
+      $('phonehint').textContent = `毎秒 ${Math.round(this.n / secs)} 回（100 Hz に直して判定）${floor}${screen}`;
     }
   }
-  stop() { window.removeEventListener('devicemotion', this.handler); }
+  stop() { window.removeEventListener('devicemotion', this.handler); wake.off(); }
 }
 
 // ------------------------------------------------------------ 出来事
@@ -378,7 +395,17 @@ async function main() {
   };
   document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => setTab(b.dataset.tab));
   $('verify').onclick = verify;
-  $('ic').onchange = $('iw').onchange = () => E.setLevels(+$('ic').value, +$('iw').value);
+  // 設定（警報の目安・置く場所）は、このブラウザーに覚えておき、次に開いたときに戻す
+  const SETTINGS = 'qs-settings';
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS) || '{}');
+    for (const id of ['ic', 'iw']) if ([...$(id).options].some((o) => o.value === saved[id])) $(id).value = saved[id];
+    if (typeof saved.place === 'string' && saved.place.trim()) $('place').value = saved.place.slice(0, 20);
+  } catch (e) { /* 読めなければ初期値のまま */ }
+  E.setLevels(+$('ic').value, +$('iw').value);
+  const remember = () => { try { localStorage.setItem(SETTINGS, JSON.stringify({ ic: $('ic').value, iw: $('iw').value, place: $('place').value })); } catch (e) { /* 保存できなくても動く */ } };
+  $('ic').onchange = $('iw').onchange = () => { E.setLevels(+$('ic').value, +$('iw').value); remember(); };
+  $('place').onchange = remember;
   $('theme').onclick = () => {
     const cur = document.documentElement.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     const next = cur === 'dark' ? 'light' : 'dark';
